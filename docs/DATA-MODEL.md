@@ -23,6 +23,19 @@
 - `leave`：`quota`（天數上限）、`period`（`year` 每年累計／`event` 每次事件）、`pay`、`perMonth`、`countsAs`（併入另一個假別計算）、`credit`（折算工時）、`annual`（true＝特休，依到職週年計算）
 - 所有非 `holiday` 選項都有 `selfPick`：員工能不能自己畫
 
+## 設定裡的其他欄位（`config/main`）
+
+| 欄位 | 說明 |
+|---|---|
+| `rules` | `restH`（兩班間隔）、`maxRun`（最多連續上班天數）、`weekH`、`maxDayH`、`dayH`（每日基本工時）、`asstMinOff`，以及 `checkGap`、`checkRun`、`checkWeekH`、`checkDayH`、`checkWeekRest`、`checkCoverage` 開關。缺的欄位用勞基法預設值 |
+| `demandMode` | `simple`：`demand.wk`／`demand.sat` 兩組；`weekday`：`demand.d0`～`demand.d6`（週一到週日）。`asstDemand` 同樣規則 |
+| `groupLabels` | `{ pt, asst }` 兩個分頁的顯示名稱 |
+| `requireApproval` | `false` 時員工認領姓名後不必等管理者確認 |
+| `swapNeedPeer` | `false` 時換班申請直接進入管理者核准 |
+| `announceTpl` | LINE 公布通知的文字範本，可用 `{診所}`、`{年}`、`{月}`、`{狀態}`、`{網址}` |
+
+人員可以有 `baseHours`：每月應上班時數（留空就用上班日 × 每日基本工時 × 工時比例）。
+
 ## 為什麼用文件而不是正規化資料表
 
 排班資料量小（一個診所一個月幾百格），整份文件一起讀寫最簡單，也讓「本機模式」和「Supabase 模式」可以共用同一套程式。

@@ -4,7 +4,7 @@
  * - Supabase 的 API、字型、外部套件都不經過這裡，所以排班資料永遠是最新的，不會被快取。
  * - 更新程式後，把 VERSION 加 1，使用者下次開啟就會換成新版。
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = 'clinic-shift-' + VERSION;
 const SHELL = [
   './', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',

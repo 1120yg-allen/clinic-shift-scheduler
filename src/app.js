@@ -4,7 +4,18 @@ const KINDS={work:'上班班別',fixed:'例假',rest:'休息日',holiday:'國定
 // 行政院人事行政總處辦公日曆表：平日(週一至週五)的放假日（含補假）。2026 年無補行上班日。
 // 其他年度請在 config.js 的 holidays 補上，格式：{ 2027: ['0101', ...] }（月日，只填週一到週五的放假日）。
 const HOL=Object.assign({2026:['0101','0216','0217','0218','0219','0220','0227','0403','0406','0501','0619','0925','0928','1009','1026','1225']},(window.APP_CONFIG&&window.APP_CONFIG.holidays)||{});
-const REST_H=11, MAX_RUN=6, DAY_H=8, WEEK_H=40;
+let REST_H=11, MAX_RUN=6, DAY_H=8, WEEK_H=40, MAX_DAY_H=12, ASST_MIN_OFF=2;
+// 排班規則：預設依勞基法，管理者可以在「設定 → 排班規則與檢查」調整或關閉
+const RULE_DEF={restH:11,maxRun:6,dayH:8,weekH:40,maxDayH:12,asstMinOff:2,checkGap:true,checkRun:true,checkWeekH:true,checkDayH:true,checkWeekRest:true,checkCoverage:true};
+const RULE_LAW={restH:['min',11],maxRun:['max',6],weekH:['max',40],maxDayH:['max',12],asstMinOff:['min',2]};
+const RC=k=>{const r=(typeof cfg!=='undefined'&&cfg&&cfg.rules)||{};return r[k]===undefined?RULE_DEF[k]:r[k]};
+function applyRules(c){
+  const r={...RULE_DEF,...((c&&c.rules)||{})};
+  REST_H=+r.restH;MAX_RUN=+r.maxRun;DAY_H=+r.dayH||8;WEEK_H=+r.weekH;MAX_DAY_H=+r.maxDayH;ASST_MIN_OFF=+r.asstMinOff;
+  const g=(c&&c.groupLabels)||{};GROUPS.pt=g.pt||'物理治療師';GROUPS.asst=g.asst||'助理';
+}
+const baseOf=(e,ym)=>e.baseHours!=null&&e.baseHours!==''&&!isNaN(+e.baseHours)?+e.baseHours:workdaysOf(ym)*DAY_H*(+e.ratio||1);
+const pendingCount=()=>cfg&&cfg.requireApproval===false?0:Object.keys(reqs).filter(u=>!approved.byUid[u]).length;
 const pad=n=>String(n).padStart(2,'0');
 const fmtD=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
 const parse=s=>new Date(+s.slice(0,4),+s.slice(5,7)-1,+s.slice(8,10));
@@ -106,6 +117,9 @@ function defaultCfg(){
     openDays:[0,1,2,3,4,5],
     holidayClosed:true,
     maxReq:8,
+    rules:{...RULE_DEF},
+    requireApproval:true,
+    swapNeedPeer:true,
     maxManual:4,
     published:[],
     openMonths:[],
@@ -153,7 +167,7 @@ function optTimes(o){
   g.forEach(s=>{const l=out[out.length-1];if(l&&l[1]===s.start)l[1]=s.end;else out.push([s.start,s.end])});
   return out.map(x=>x.join('–')).join('、');
 }
-const demandFor=d=>wdIdx(d)>=5?cfg.demand.sat:cfg.demand.wk;
+const demandFor=d=>(cfg.demandMode==='weekday'?cfg.demand['d'+wdIdx(d)]:(wdIdx(d)>=5?cfg.demand.sat:cfg.demand.wk))||{};
 const canDo=(e,o)=>!o.dept||!e.depts||!e.depts.length||e.depts.includes(o.dept);
 const isManual=o=>!!o&&o.kind==='work'&&!o.dept&&!o.asst;   // 徒手日：上班但不屬於任何科別
 const codeAt=(eid,d)=>(roster[monthOf(d)]&&roster[monthOf(d)].cells&&roster[monthOf(d)].cells[eid+'_'+d])||'';
@@ -163,7 +177,7 @@ const reqCount=(eid,ym)=>Object.entries(reqOf(eid)).filter(([d,v])=>{const o=req
 const manualCount=(eid,ym)=>Object.entries(reqOf(eid)).filter(([d,v])=>monthOf(d)===ym&&isManual(reqOpt(v))).length;
 const myEmpId=()=>uid&&reqs[uid]?reqs[uid].empId:null;
 const selfOptions=e=>cfg.options.filter(o=>o.selfPick&&(['fixed','rest','leave'].includes(o.kind)||(isManual(o)&&e.group==='pt')));
-const isApproved=()=>!!(uid&&approved.byUid&&approved.byUid[uid]);
+const isApproved=()=>!!(uid&&((cfg&&cfg.requireApproval===false&&myEmpId())||(approved.byUid&&approved.byUid[uid])));
 const myProfile=()=>uid?people[uid]:null;
 const profileOk=p=>!!(p&&p.phone&&p.emName&&p.emPhone&&p.address);
 function leaveDatesFor(e){
@@ -248,7 +262,7 @@ function leaveUsedYear(e,o,year,withReqs,except){
 
 /* ---------- 檢查 ---------- */
 const GROUPS={pt:'物理治療師',asst:'助理'};
-const asstDemandFor=d=>(wdIdx(d)>=5?cfg.asstDemand.sat:cfg.asstDemand.wk)||[];
+const asstDemandFor=d=>(cfg.demandMode==='weekday'?cfg.asstDemand['d'+wdIdx(d)]:(wdIdx(d)>=5?cfg.asstDemand.sat:cfg.asstDemand.wk))||[];
 function analyze(ym,group){
   const emps=cfg.employees.filter(e=>e.group===group);
   const ds=monthDates(ym),warn=new Map(),msgs=[];
@@ -264,13 +278,13 @@ function analyze(ym,group){
         if(!bothOff){flag(k,'與畫休不同');msgs.push(`${e.name} ${md(d)} 畫了「${ro.label}」，班表卻是「${o.label}」`)}
       }
       if(!o||o.kind!=='work') return;
-      if(optHours(o)>12){flag(k,'工時過長');msgs.push(`${e.name} ${md(d)} 單日工時 ${f1(optHours(o))} 小時，超過 12 小時`)}
+      if(RC('checkDayH')&&optHours(o)>MAX_DAY_H){flag(k,'工時過長');msgs.push(`${e.name} ${md(d)} 單日工時 ${f1(optHours(o))} 小時，超過 ${MAX_DAY_H} 小時`)}
       if(!canDo(e,o)){flag(k,'非可上科別');msgs.push(`${e.name} ${md(d)} 排了${deptOf(o.dept)?deptOf(o.dept).label:''}，但不在可上科別內`)}
       const p=optOf(codeAt(e.id,addD(d,-1)));
-      if(p&&p.kind==='work'&&gapHours(p,o)<REST_H){
+      if(RC('checkGap')&&p&&p.kind==='work'&&gapHours(p,o)<REST_H){
         flag(k,'間隔不足');msgs.push(`${e.name} ${md(d)} 與前一天只間隔 ${f1(gapHours(p,o))} 小時，需至少 ${REST_H} 小時`)}
       const run=runBefore(e.id,d);
-      if(run>=MAX_RUN){flag(k,'連續上班');msgs.push(`${e.name} 到 ${md(d)} 已連續上班 ${run+1} 天，需要休息`)}
+      if(RC('checkRun')&&run>=MAX_RUN){flag(k,'連續上班');msgs.push(`${e.name} 到 ${md(d)} 已連續上班 ${run+1} 天，需要休息`)}
       if(group==='asst'&&(o.dept||isManual(o))){flag(k,'助理不排治療師班別');msgs.push(`${e.name} ${md(d)} 是助理，不能排治療師班別或徒手日「${o.label}」（助理不支援小兒）`)}
       const nt=noteOf(e.id);
       const bs=cfg.sessions.filter(x=>(nt.noSessions||[]).includes(x.id)&&touches(o,x));
@@ -282,17 +296,18 @@ function analyze(ym,group){
       const codes=w.map(d=>optOf(codeAt(e.id,d)));
       const lastIn=w.filter(d=>monthOf(d)===ym).pop();
       const h=codes.reduce((t,o)=>t+optHours(o),0);
-      if(h>WEEK_H) msgs.push(`${e.name} ${md(w[0])}–${md(w[6])} 這週工時 ${f1(h)} 小時，超過 ${WEEK_H} 小時`);
+      if(RC('checkWeekH')&&h>WEEK_H) msgs.push(`${e.name} ${md(w[0])}–${md(w[6])} 這週工時 ${f1(h)} 小時，超過 ${WEEK_H} 小時`);
       const mx=maxDaysOf(e),wk=codes.filter(o=>o&&o.kind==='work').length;
       if(mx&&wk>mx){flag(e.id+'_'+lastIn,'個人要求');msgs.push(`${e.name} ${md(w[0])}–${md(w[6])} 上班 ${wk} 天，個人要求每週最多 ${mx} 天`)}
       if(group==='asst'){
         // 助理沒排班的日子就是休息：一週至少 2 天不上班（1 例假＋1 休息日）
         const off=codes.filter(o=>!o||o.kind!=='work').length;
-        if(off<2){flag(e.id+'_'+lastIn,'休息不足');msgs.push(`${e.name} ${md(w[0])}–${md(w[6])} 這週只休 ${off} 天，需要例假與休息日各 1 天`)}
+        if(RC('checkWeekRest')&&off<ASST_MIN_OFF){flag(e.id+'_'+lastIn,'休息不足');msgs.push(`${e.name} ${md(w[0])}–${md(w[6])} 這週只休 ${off} 天，至少要 ${ASST_MIN_OFF} 天`)}
         return;
       }
       if(w.some(d=>!codeAt(e.id,d))) return;       // 還沒排滿的週不判斷
       const nF=codes.filter(o=>o&&o.kind==='fixed').length,nR=codes.filter(o=>o&&o.kind==='rest').length;
+      if(!RC('checkWeekRest')) return;
       if(!nF){flag(e.id+'_'+lastIn,'無例假');msgs.push(`${e.name} ${md(w[0])}–${md(w[6])} 這週沒有例假`)}
       else if(!nR){flag(e.id+'_'+lastIn,'無休息日');msgs.push(`${e.name} ${md(w[0])}–${md(w[6])} 這週沒有休息日`)}
     });
@@ -327,7 +342,7 @@ function analyze(ym,group){
     });
   });
   // 診次人力：治療師依科別，助理合計
-  const rowsDef=group==='pt'?cfg.depts:[{id:'asst',label:'助理'}];
+  const rowsDef=group==='pt'?cfg.depts:[{id:'asst',label:GROUPS.asst}];
   const cov=ds.map(d=>{
     const open=isOpenDay(d);
     return rowsDef.map(dp=>{
@@ -338,7 +353,7 @@ function analyze(ym,group){
     });
   });
   cov.forEach((day,i)=>day.forEach(c=>c.short.forEach((sh,j)=>{
-    if(sh) msgs.push(`${md(ds[i])}(${WD[wdIdx(ds[i])]}) ${c.dp.label}${cfg.sessions[j].label}少 ${sh} 人（需要 ${c.need[j]}，目前 ${c.n[j]}）`);
+    if(sh&&RC('checkCoverage')) msgs.push(`${md(ds[i])}(${WD[wdIdx(ds[i])]}) ${c.dp.label}${cfg.sessions[j].label}少 ${sh} 人（需要 ${c.need[j]}，目前 ${c.n[j]}）`);
   })));
   return {warn,msgs,cov};
 }
@@ -353,7 +368,7 @@ function summaryOf(e,ym){
     else if(o.kind==='fixed') fx++;
     else if(o.kind==='rest') rs++;
   });
-  const base=workdaysOf(ym)*DAY_H*(+e.ratio||1);
+  const base=baseOf(e,ym);
   const weekly=weeksOfMonth(ym).map(w=>{
     const inM=w.filter(d=>monthOf(d)===ym);
     return {label:`${md(inM[0])}–${md(inM[inM.length-1])}`,h:inM.reduce((t,d)=>t+optHours(optOf(codeAt(e.id,d))),0)};
@@ -377,7 +392,7 @@ function writeFail(err){
   const c=err&&err.code;
   toast(c==='invalid_argument'?'沒有寫入權限，請洽管理者確認你的 email 已加入名單':c==='quota_exceeded'?'資料庫已滿':'儲存失敗，請稍後再試');
 }
-const saveCfg=()=>writeDoc('config/main',cfg);
+const saveCfg=()=>{applyRules(cfg);writeDoc('config/main',cfg)};
 function setLocal(eid,d,code){
   const m=monthOf(d);
   const cells={...((roster[m]&&roster[m].cells)||{})};
@@ -397,7 +412,7 @@ function autoMonth(group){
   // 員工自己畫的例假、休息日、特休、徒手日：先照要求排進去
   E.forEach(e=>{const rq=reqOf(e.id);ds.forEach(d=>{const ro=reqOpt(rq[d]);if(!ro||!isOpenDay(d)) return;if(isManual(ro)&&e.group!=='pt') return;setLocal(e.id,d,ro.id)})});
   const hrs={},cnt={},target={};
-  E.forEach(e=>{hrs[e.id]=ds.reduce((t,d)=>{const o=optOf(codeAt(e.id,d));return t+(isManual(o)?optHours(o):0)},0);cnt[e.id]={};target[e.id]=workdaysOf(ym)*DAY_H*(+e.ratio||1)});
+  E.forEach(e=>{hrs[e.id]=ds.reduce((t,d)=>{const o=optOf(codeAt(e.id,d));return t+(isManual(o)?optHours(o):0)},0);cnt[e.id]={};target[e.id]=baseOf(e,ym)});
   const offCount={},offG={};
   const grp=e=>e.depts&&e.depts.length===1?e.depts[0]:'any';
   const addOff=(e,d)=>{offCount[d]=(offCount[d]||0)+1;const k=d+'|'+grp(e);offG[k]=(offG[k]||0)+1};
@@ -444,7 +459,7 @@ function autoMonth(group){
         cfg.depts.forEach(x=>cover[x.id]=cfg.sessions.map(()=>0));
         let avail=E.filter(e=>{
           if(codeAt(e.id,d)) return false;
-          if(runBefore(e.id,d)>=MAX_RUN||(maxDaysOf(e)&&weekWorkBefore(e.id,d)>=maxDaysOf(e))){setLocal(e.id,d,oR.id);return false}
+          if((RC('checkRun')&&runBefore(e.id,d)>=MAX_RUN)||(maxDaysOf(e)&&weekWorkBefore(e.id,d)>=maxDaysOf(e))){setLocal(e.id,d,oR.id);return false}
           return true;
         });
         while(avail.length){
@@ -452,7 +467,7 @@ function autoMonth(group){
           avail.forEach(e=>works.forEach(o=>{
             if(!canDo(e,o)||bannedBy(e,o)) return;
             const p=optOf(codeAt(e.id,addD(d,-1)));
-            if(p&&p.kind==='work'&&gapHours(p,o)<REST_H) return;
+            if(RC('checkGap')&&p&&p.kind==='work'&&gapHours(p,o)<REST_H) return;
             const need=dm[o.dept]||[];
             let gain=0,cov=0;
             cfg.sessions.forEach((s,i)=>{
@@ -474,7 +489,7 @@ function autoMonth(group){
       } else {
         // 助理：先補各診次缺額，再依月進度補到應上班時數；沒排的日子就是休息
         const need=asstDemandFor(d),cover=cfg.sessions.map(()=>0),pace=doneOpen/totalOpen;
-        let avail=E.filter(e=>!codeAt(e.id,d)&&runBefore(e.id,d)<MAX_RUN&&!(maxDaysOf(e)&&weekWorkBefore(e.id,d)>=maxDaysOf(e)));
+        let avail=E.filter(e=>!codeAt(e.id,d)&&!(RC('checkRun')&&runBefore(e.id,d)>=MAX_RUN)&&!(maxDaysOf(e)&&weekWorkBefore(e.id,d)>=maxDaysOf(e)));
         while(avail.length){
           let best=null;
           avail.forEach(e=>{
@@ -483,7 +498,7 @@ function autoMonth(group){
             pats.forEach(p=>{
               if(!p.o||remain<p.h-2) return;
               if(p.idx.some(i=>(noteOf(e.id).noSessions||[]).includes(cfg.sessions[i].id))) return;
-              if(prev&&prev.kind==='work'&&gapHours(prev,p.o)<REST_H) return;
+              if(RC('checkGap')&&prev&&prev.kind==='work'&&gapHours(prev,p.o)<REST_H) return;
               let gain=0,sc=0;
               p.idx.forEach(i=>{if((need[i]||0)-cover[i]>0)gain++;sc-=cover[i]*5});
               if(!gain&&hrs[e.id]+p.h>target[e.id]*pace+2) return;
@@ -553,9 +568,10 @@ function rulesHTML(){
   const system=sect('這個排班系統會檢查的規則',`
     ${rtable(['規則','內容'],[
       ['一例一休','每週（週一到週日）要有 1 天例假、1 天休息日。助理沒排班的日子視為休息，每週至少 2 天不上班'],
-      ['連續上班','最多連續 6 天'],
-      ['班次間隔','兩班之間至少休息 11 小時，晚診接隔天早診會被標紅'],
-      ['每週工時','超過 40 小時會標紅'],
+      ['連續上班',RC('checkRun')?`最多連續 ${MAX_RUN} 天`:'已關閉檢查'],
+      ['班次間隔',RC('checkGap')?`兩班之間至少休息 ${REST_H} 小時`:'已關閉檢查'],
+      ['每週工時',RC('checkWeekH')?`超過 ${WEEK_H} 小時會標紅`:'已關閉檢查'],
+      ['單日工時',RC('checkDayH')?`超過 ${MAX_DAY_H} 小時會標紅`:'已關閉檢查'],
       ['特休','同一特休年度排的天數超過人員的特休天數會提醒'],
       ['最低人力','治療師依科別、診次檢查；助理只計入助理的最低人數'],
       ['助理','助理只做骨科的支援，不計入骨科治療師的最低人力，也不支援小兒'],
@@ -585,7 +601,7 @@ function swapStatus(p){
   if(dec) return dec.status;
   const v=uidsOfEmp(p.toEmp).map(u=>acks[u]&&acks[u].byId&&acks[u].byId[p.id]).filter(Boolean);
   if(v.includes('no')) return 'declined';
-  return v.includes('yes')?'wait_admin':'wait_peer';
+  return (v.includes('yes')||(cfg&&cfg.swapNeedPeer===false))?'wait_admin':'wait_peer';
 }
 const empName=id=>(cfg.employees.find(e=>e.id===id)||{name:'（已刪除）'}).name;
 const codeLabel=c=>{const o=optOf(c);return o?(o.kind==='work'?`${o.label}`:o.label):'休／未排'};
@@ -708,6 +724,7 @@ const lineUrl=t=>'https://line.me/R/msg/text/?'+encodeURIComponent(t);
 function announceText(){
   const [y,m]=ym.split('-');
   const cn=(cfg.clinic&&cfg.clinic.name)||'';
+  if(cfg.announceTpl&&cfg.announceTpl.trim()) return cfg.announceTpl.replace(/\{診所\}/g,cn).replace(/\{年\}/g,y).replace(/\{月\}/g,String(+m)).replace(/\{狀態\}/g,cfg.published.includes(ym)?'已公布':'尚未公布').replace(/\{網址\}/g,APP_URL);
   return `【${cn?cn+' ':''}${y} 年 ${+m} 月班表${cfg.published.includes(ym)?'已公布':'尚未公布'}】\n請到排班系統查看班表，有要換班或畫休也在系統上申請：\n${APP_URL}`;
 }
 function personalText(e){
@@ -977,14 +994,14 @@ function setHeader(){
   else t='<span class="badge">檢視</span>';
   who.innerHTML=t+'<span>排班、畫休、特休與工時統整</span>'+(platform&&platform.signOut?'<button class="btn" data-act="signout" style="padding:3px 10px">登出</button>':'');
   const registering=!isAdmin&&uid&&profileLoaded&&(!myEmpId()||!profileOk(myProfile()));
-  const tabs=registering?[['me','我的資料']]:[['pt','物理治療師'],['asst','助理'],['hours','時數與特休']];
+  const tabs=registering?[['me','我的資料']]:[['pt',GROUPS.pt],['asst',GROUPS.asst],['hours','時數與特休']];
   if(!registering){
     if(isAdmin||(uid&&myEmpId())) tabs.push(['swap','換班']);
     tabs.push(['rules','勞基法與診所規則']);
     if(isAdmin) tabs.push(['settings','設定']);
     else if(uid) tabs.push(['me','我的資料']);
   }
-  const cnt=k=>k==='swap'?swapBadge():(k==='settings'&&isAdmin)?Object.keys(reqs).filter(u=>!approved.byUid[u]).length:0;
+  const cnt=k=>k==='swap'?swapBadge():(k==='settings'&&isAdmin)?pendingCount():0;
   document.getElementById('tabs').innerHTML=tabs.map(([k,l])=>`<button role="tab" data-tab="${k}" aria-selected="${tab===k}">${l}${cnt(k)?`<i class="cnt">${cnt(k)}</i>`:''}</button>`).join('');
 }
 function render(){
@@ -1053,7 +1070,7 @@ function rosterHTML(group){
     if(hideSched) note+='<div class="notice">這個月的班表還沒公布，目前只看得到大家的畫休。</div>';
   } else if(isAdmin){
     const total=emps.reduce((t,e)=>t+Object.keys(reqOf(e.id)).filter(d=>monthOf(d)===ym).length,0);
-    const pend=Object.keys(reqs).filter(u=>!approved.byUid[u]).length;
+    const pend=pendingCount();
     note=`<div class="meta">${stat}<span>畫休：${monthOpen?'<b>開放中</b>':'尚未開放'}，這組本月已收到 <b>${total}</b> 筆</span>${pend?`<span class="badge warn">${pend} 位員工等待確認綁定，到「設定」處理</span>`:''}</div>`;
   }
   const head=ds.map(d=>{
@@ -1079,7 +1096,7 @@ function rosterHTML(group){
       const dis=!(isAdmin||canReq);
       return `<td class="${w===0?'mon':''}"><div class="cellwrap"><button class="cell${cls}${warn}${req}${canReq?' mine':''}" ${dis?'disabled':''} data-cell="${e.id}|${d}" title="${esc(title)}" aria-label="${esc(title)}">${txt}</button></div></td>`;
     }).join('');
-    return `<tr><th class="name${isMe?' me':''}" scope="row"><strong>${esc(e.name)}${noteSummary(noteOf(e.id))?`<i class="nb" title="${esc(noteSummary(noteOf(e.id)))}">備註</i>`:''}</strong><span>${esc(e.role)}${e.group==='asst'?' · '+f1(workdaysOf(ym)*DAY_H*(+e.ratio||1))+'h':''}</span></th>${cells}</tr>`;
+    return `<tr><th class="name${isMe?' me':''}" scope="row"><strong>${esc(e.name)}${noteSummary(noteOf(e.id))?`<i class="nb" title="${esc(noteSummary(noteOf(e.id)))}">備註</i>`:''}</strong><span>${esc(e.role)}${e.group==='asst'?' · '+f1(baseOf(e,ym))+'h':''}</span></th>${cells}</tr>`;
   }).join('');
   const cov=hideSched?'':`<tr class="cov"><th class="name" scope="row">${group==='pt'?'各科人數':'助理人數'}<br>${cfg.sessions.map(s=>esc(s.label.slice(0,1))).join('·')}</th>${ds.map((d,i)=>`<td class="${wdIdx(d)===0?'mon':''}">${a.cov[i].map(c=>c.open?`<div class="covitem ${isAdmin&&c.short.some(x=>x)?'short':''}" title="${esc(c.dp.label+'：'+cfg.sessions.map((s,j)=>s.label+' '+c.n[j]+'/'+c.need[j]).join('，'))}">${group==='pt'?esc(c.dp.label.slice(0,1)):''}${c.n.join('·')}</div>`:'').join('')}</td>`).join('')}</tr>`;
   const usedIds=new Set();
@@ -1093,7 +1110,7 @@ function rosterHTML(group){
     :`<div class="panel sec issues"><h2>待處理</h2><div class="okmsg">目前沒有違規，各${group==='pt'?'科':''}診次人數也足夠。</div></div>`;
   const rule=group==='pt'
     ?`每週（週一到週日）要有 1 天例假與 1 天休息日；連續上班最多 ${MAX_RUN} 天；兩班之間至少休息 ${REST_H} 小時；每週正常工時 ${WEEK_H} 小時。每科每個診次的最低人數在設定頁調整。`
-    :`助理只做骨科的支援，不計入骨科治療師的最低人力，也不支援小兒。點格子可選早、午、晚診的任意組合，或輸入自訂時間。沒排班的日子視為休息，每週至少要有 2 天不上班（1 例假＋1 休息日）；兩班之間至少休息 ${REST_H} 小時，所以晚診接隔天早診會被標紅。每天各診次的助理最低人數在設定頁調整。`;
+    :`助理只做骨科的支援，不計入骨科治療師的最低人力，也不支援小兒。點格子可選早、午、晚診的任意組合，或輸入自訂時間。沒排班的日子視為休息，每週至少要有 ${ASST_MIN_OFF} 天不上班；兩班之間至少休息 ${REST_H} 小時，所以晚診接隔天早診會被標紅。每天各診次的助理最低人數在設定頁調整。`;
   return `${monthBar(extra)}${metaLine()}<div class="meta"><span>診次：${sessLine()}</span></div>${note}
   <div class="panel scroll"><table class="grid"><thead><tr><th class="name"></th>${head}</tr></thead><tbody>${rows||`<tr><td colspan="${ds.length+1}" style="padding:20px">這組還沒有人員。請到「設定」新增。</td></tr>`}${cov}</tbody></table></div>
   <div class="legend">${legend}</div>
@@ -1283,6 +1300,49 @@ function loadMembers(){
   if(!platform||!platform.members) return;
   platform.members.list().then(l=>{memberList=l;membersLoaded=true;if(tab==='settings')render()}).catch(()=>toast('讀不到 email 名單'));
 }
+function demandKeys(){
+  return cfg.demandMode==='weekday'?WD.map((w,i)=>['d'+i,'週'+w]):[['wk','週一到週五'],['sat','週六、週日（有營業的話）']];
+}
+function rulesPanel(){
+  const r=cfg.rules||RULE_DEF;
+  const num=(k,label,step,min,max,unit)=>{
+    const law=RULE_LAW[k];const v=+r[k];
+    const loose=law&&(law[0]==='min'?v<law[1]:v>law[1]);
+    return `<label class="field">${label}<input type="number" data-rule="${k}" step="${step}" min="${min}" max="${max}" value="${v}">${law?`<span class="${loose?'err':'hint'}" style="margin:2px 0 0;font-size:12px">${loose?'比勞基法寬鬆（法定 '+law[1]+unit+'）':'勞基法：'+law[1]+unit}</span>`:''}</label>`;
+  };
+  const chk=(k,label)=>`<label><input type="checkbox" data-rcheck="${k}" ${r[k]!==false?'checked':''}><span>${label}</span></label>`;
+  return `<div class="panel sec"><h2>排班規則與檢查</h2>
+    <p class="hint" style="margin:0 0 10px">預設值依勞基法。數字改得比法規寬鬆會標紅提醒。關掉某項檢查後，班表不再因為這項標紅，自動排班也不再受這項限制。</p>
+    <div class="setgrid">
+      ${num('restH','兩班之間最少休息（小時）',0.5,0,24,' 小時')}
+      ${num('maxRun','最多連續上班（天）',1,1,13,' 天')}
+      ${num('weekH','每週工時上限（小時）',0.5,1,84,' 小時')}
+      ${num('maxDayH','單日工時上限（小時）',0.5,1,24,' 小時')}
+      ${num('dayH','每日基本工時（小時，用來算應上班時數）',0.5,1,12,'')}
+      ${num('asstMinOff',esc(GROUPS.asst)+'每週至少休息（天）',1,0,7,' 天')}
+    </div>
+    <h3>要檢查的項目</h3>
+    <div class="chips">${chk('checkGap','兩班間隔')}${chk('checkRun','連續上班天數')}${chk('checkWeekH','每週工時')}${chk('checkDayH','單日工時')}${chk('checkWeekRest','每週例假與休息日')}${chk('checkCoverage','各診次最低人數')}</div>
+    <div class="addrow"><button class="btn" data-act="rulesReset">恢復勞基法預設</button></div></div>`;
+}
+function addSession(){
+  const last=cfg.sessions[cfg.sessions.length-1];
+  const st=last?last.end:'08:00',en=fmtTime(Math.min(toMin(st)+240,1439));
+  const id='s'+uid8();
+  const addCol=obj=>{const out={};Object.keys(obj||{}).forEach(k=>{out[k]=Object.fromEntries(Object.entries(obj[k]||{}).map(([d,a])=>[d,[...(a||[]),0]]))});return out};
+  const addArr=obj=>Object.fromEntries(Object.entries(obj||{}).map(([k,a])=>[k,[...(a||[]),0]]));
+  cfg={...cfg,sessions:[...cfg.sessions,{id,label:'新診次',start:st,end:en}],demand:addCol(cfg.demand),asstDemand:addArr(cfg.asstDemand)};
+  saveCfg();render();
+}
+function delSession(id){
+  const i=cfg.sessions.findIndex(s=>s.id===id);if(i<0||cfg.sessions.length<2) return;
+  const cut=a=>(a||[]).filter((x,j)=>j!==i);
+  const dem={};Object.keys(cfg.demand||{}).forEach(k=>{dem[k]=Object.fromEntries(Object.entries(cfg.demand[k]||{}).map(([d,a])=>[d,cut(a)]))});
+  const ad=Object.fromEntries(Object.entries(cfg.asstDemand||{}).map(([k,a])=>[k,cut(a)]));
+  cfg={...cfg,sessions:cfg.sessions.filter(s=>s.id!==id),demand:dem,asstDemand:ad,options:cfg.options.map(o=>o.segs?{...o,segs:o.segs.filter(x=>x!==id)}:o)};
+  saveCfg();render();toast('已刪除診次。用到它的班別已拿掉這個診次，請檢查班別時數');
+}
+const fmtTime=m=>`${pad(Math.floor(m/60))}:${pad(m%60)}`;
 function settingsHTML(){
   const colorPick=(o)=>`<div class="colors" role="radiogroup" aria-label="顏色">${[0,1,2,3,4,5,6,7].map(c=>`<label><input type="radio" name="col-${o.id}" data-of="color" data-v="${c}" ${(o.color%9)===c?'checked':''}><span class="c${c}" title="顏色 ${c+1}"></span></label>`).join('')}</div>`;
   const orowsArr=cfg.options.map(o=>{
@@ -1338,6 +1398,7 @@ function settingsHTML(){
       <label class="field" style="width:120px">分頁<select data-ef="group">${Object.entries(GROUPS).map(([k,v])=>`<option value="${k}" ${e.group===k?'selected':''}>${v}</option>`).join('')}</select></label>
       <label class="field" style="width:150px">到職日<input type="date" data-ef="hire" value="${e.hire||''}"></label>
       <label class="field" style="width:80px">工時比例<input type="number" data-ef="ratio" min="0.1" max="1" step="0.1" value="${e.ratio||1}"></label>
+      <label class="field" style="width:150px">每月應上班時數<input type="number" data-ef="baseHours" min="0" max="400" step="0.5" value="${e.baseHours!=null?e.baseHours:''}" placeholder="自動 ${f1(workdaysOf(ym)*DAY_H*(+e.ratio||1))}" aria-label="每月應上班時數，留空自動計算"></label>
       <label class="field" style="width:150px">特休天數（手動）<input type="number" data-ef="leaveManual" min="0" max="60" step="0.5" value="${manualLeave(e)!=null?manualLeave(e):''}" placeholder="自動 ${f1(leaveInfo(e,fmtD(new Date())).auto)}" aria-label="特休天數，留空依勞基法自動帶入"></label>
       ${e.group==='pt'?`<div class="field">可上科別<div class="chips">${cfg.depts.map(x=>`<label><input type="checkbox" data-ed="${x.id}" ${!ds.length||ds.includes(x.id)?'checked':''}><span>${esc(x.label)}</span></label>`).join('')}</div></div>`:''}
       <div style="display:flex;gap:6px;align-self:flex-end">${bound.length?`<button class="btn" data-unbind="${e.id}">解除綁定</button>`:''}<button class="btn danger" data-delemp="${e.id}">刪除</button></div>
@@ -1355,31 +1416,38 @@ function settingsHTML(){
       <div class="field">Logo（建議正方形、背景透明的 PNG）<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${cl.logo?`<img src="${esc(cl.logo)}" alt="目前的 logo" style="height:52px;width:52px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff">`:''}<input id="clinicLogo" type="file" accept="image/*" aria-label="上傳 logo">${cl.logo?'<button class="btn" data-act="rmlogo">移除</button>':''}</div></div>
     </div></div>
   <div class="panel sec"><h2>診所時段與科別</h2>
-    <p class="hint" style="margin:0 0 8px">診所分成三個診次，排班工時直接加總各診次時間，不扣中間休息。</p>
-    ${cfg.sessions.map(s=>`<div class="srow" data-ses="${s.id}"><label class="field" style="width:100px">名稱<input type="text" data-sf="label" value="${esc(s.label)}" maxlength="4"></label><label class="field" style="width:120px">開始<input type="time" data-sf="start" value="${s.start}"></label><label class="field" style="width:120px">結束<input type="time" data-sf="end" value="${s.end}"></label><div class="field">時數<span style="font-size:14px;color:var(--ink);font-family:var(--mono)">${f1(segHours(s))} h</span></div></div>`).join('')}
+    <p class="hint" style="margin:0 0 8px">診次可以新增、刪除、改名稱和時間。排班工時直接加總各診次時間，不扣中間休息。</p>
+    ${cfg.sessions.map(s=>`<div class="srow" data-ses="${s.id}"><label class="field" style="width:100px">名稱<input type="text" data-sf="label" value="${esc(s.label)}" maxlength="4"></label><label class="field" style="width:120px">開始<input type="time" data-sf="start" value="${s.start}"></label><label class="field" style="width:120px">結束<input type="time" data-sf="end" value="${s.end}"></label><div class="field">時數<span style="font-size:14px;color:var(--ink);font-family:var(--mono)">${f1(segHours(s))} h</span></div>${cfg.sessions.length>1?`<button class="btn danger" data-delses="${s.id}" style="align-self:flex-end">刪除</button>`:''}</div>`).join('')}
+    <div class="addrow"><button class="btn" data-act="addses">新增診次</button></div>
     <h3>科別</h3>
     <div class="chips" style="gap:10px">${cfg.depts.map(x=>`<span style="display:inline-flex;gap:4px;align-items:center" data-dept="${x.id}"><input class="num" style="width:90px;text-align:left" type="text" data-df="label" value="${esc(x.label)}" maxlength="4" aria-label="科別名稱"><button class="btn danger" data-deldept="${x.id}" aria-label="刪除科別">×</button></span>`).join('')}<button class="btn" data-act="adddept">新增科別</button></div></div>
   <div class="panel sec"><h2>各診次最低人數</h2>
     <p class="hint" style="margin:0 0 10px">營業日每天每個診次最少要有幾位人員在班。治療師依科別設定，助理不分科、合計計算。自動排班會照這些數字安排，班表下方的缺額也用它計算。</p>
-    <h3 style="margin-top:0">物理治療師（每科）</h3>
-    <div class="setgrid">${dmTable('wk','週一到週五')}${dmTable('sat','週六、週日（有營業的話）')}</div>
+    <label class="field" style="max-width:320px;margin-bottom:10px">設定方式<select id="demandMode"><option value="simple" ${cfg.demandMode!=='weekday'?'selected':''}>平日、週末各一組</option><option value="weekday" ${cfg.demandMode==='weekday'?'selected':''}>每個星期分開設定</option></select></label>
+    <h3 style="margin-top:0">${esc(GROUPS.pt)}（每科）</h3>
+    <div class="setgrid">${demandKeys().map(([k,t])=>dmTable(k,t)).join('')}</div>
     <h3>骨科助理（合計）</h3><p class="hint" style="margin:0 0 8px">助理只支援骨科，不計入上面骨科治療師的最低人力，也不支援小兒。</p>
-    <div class="setgrid">${adTable('wk','週一到週五')}${adTable('sat','週六、週日（有營業的話）')}</div></div>
+    <div class="setgrid">${demandKeys().map(([k,t])=>adTable(k,t)).join('')}</div></div>
   <div class="panel sec"><h2>治療師班別與休假選項</h2>
     <p class="hint" style="margin:0 0 6px">這些就是治療師班表點格子時的選項，可以自由新增與修改。上班班別 = 一個科別加上要上的診次，例如「骨科 早診＋午診」是 08:00–17:30，共 8 小時。助理不用這裡的上班班別，直接在班表上選診次組合或自訂時間；例假、休息日、國定假日、特休兩組共用。</p>
     ${orows}
     <div class="addrow"><button class="btn primary" data-act="addopt">新增選項</button><button class="btn" data-act="addlaw">加入勞基法假別</button></div></div>
   <div class="panel sec"><h2>人員</h2>
     <p class="hint" style="margin:0 0 6px">「分頁」決定這個人出現在治療師還是助理的班表。到職日用來計算年資與特休。可上科別沒勾的科，自動排班不會排給這位治療師。員工用自己的帳號開啟頁面後，會選擇「這是我」來綁定姓名，之後只能在自己那一列畫休。工時比例 1 代表全職，兼職可填 0.5。</p>
+    <div class="setgrid" style="margin:6px 0 4px"><label class="field">第一組分頁名稱<input id="gl_pt" type="text" maxlength="8" value="${esc(GROUPS.pt)}"></label><label class="field">第二組分頁名稱<input id="gl_asst" type="text" maxlength="8" value="${esc(GROUPS.asst)}"></label></div>
     ${list('pt')}${list('asst')}
-    <form class="addrow" id="addEmp"><label class="field" style="flex:1;min-width:120px">姓名<input id="newName" required></label><label class="field" style="width:120px">分頁<select id="newGroup"><option value="pt">物理治療師</option><option value="asst">助理</option></select></label><label class="field" style="flex:1;min-width:120px">職稱<input id="newRole" value="物理治療師"></label><label class="field" style="width:150px">到職日<input id="newHire" type="date"></label><button class="btn primary" type="submit" style="align-self:flex-end">新增人員</button></form></div>
+    <form class="addrow" id="addEmp"><label class="field" style="flex:1;min-width:120px">姓名<input id="newName" required></label><label class="field" style="width:120px">分頁<select id="newGroup"><option value="pt">${esc(GROUPS.pt)}</option><option value="asst">${esc(GROUPS.asst)}</option></select></label><label class="field" style="flex:1;min-width:120px">職稱<input id="newRole" value="物理治療師"></label><label class="field" style="width:150px">到職日<input id="newHire" type="date"></label><button class="btn primary" type="submit" style="align-self:flex-end">新增人員</button></form></div>
   ${extraPanels()}
+  ${rulesPanel()}
+  <div class="panel sec"><h2>通知文字範本</h2><p class="hint" style="margin:0 0 10px">班表頁「用 LINE 分享公布通知」的文字。可以用 {診所}、{年}、{月}、{狀態}、{網址}，會自動換成實際內容。留空就用預設文字。</p><textarea id="annTpl" rows="4" placeholder="【{診所} {年} 年 {月} 月班表{狀態}】&#10;請到排班系統查看：{網址}">${esc(cfg.announceTpl||'')}</textarea></div>
   <div class="panel sec"><h2>診所設定</h2>
     <div class="setgrid">
       <div><div class="field">營業日（沒勾的日子全員放假，最後一天算例假）</div><div class="chips" style="margin-top:6px">${WD.map((d,i)=>`<label><input type="checkbox" data-open="${i}" ${cfg.openDays.includes(i)?'checked':''}><span>${d}</span></label>`).join('')}</div></div>
       <div><label class="field">國定假日是否休診<select id="holClosed"><option value="1" ${cfg.holidayClosed?'selected':''}>休診，自動排國定假日</option><option value="0" ${cfg.holidayClosed?'':'selected'}>照常看診</option></select></label></div>
       <div><label class="field">每人每月休息類畫休上限（天）<input id="maxReq" type="number" min="0" max="31" value="${cfg.maxReq}"></label></div>
       <div><label class="field">每人每月徒手日上限（天）<input id="maxManual" type="number" min="0" max="31" value="${cfg.maxManual}"></label></div>
+      <div><label class="field">員工綁定帳號<select id="reqApprove"><option value="1" ${cfg.requireApproval!==false?'selected':''}>需要管理者確認</option><option value="0" ${cfg.requireApproval===false?'selected':''}>不需要，認領後直接可以畫休</option></select></label></div>
+      <div><label class="field">換班流程<select id="swapPeer"><option value="1" ${cfg.swapNeedPeer!==false?'selected':''}>對方同意後，再由管理者核准</option><option value="0" ${cfg.swapNeedPeer===false?'selected':''}>不用等對方，直接給管理者核准</option></select></label></div>
     </div>
     <h3>權限</h3>
     <p class="hint">員工要先在上面的「允許登入的 email」名單裡，才能用 email 驗證碼登入。員工看得到全部班表，但只能改自己的畫休、換班與個人資料。只有管理者能改班表與設定。</p>
@@ -1508,6 +1576,8 @@ document.addEventListener('click',e=>{
   else if(act==='bkexport'){platform.downloads.save({filename:`排班備份-${fmtD(new Date())}.json`,data:platform.backup.exportJson()}).then(()=>toast('已匯出備份'),()=>{})}
   else if(act==='bkclear'){if(confirm('確定要清除這個瀏覽器裡的全部排班資料嗎？建議先匯出備份。')){platform.backup.clearAll();roster={};toast('已清除')}}
   else if(act==='initdemo'){cfg=defaultCfg();cfg.employees=demoEmployees();saveCfg();render()}
+  else if(act==='addses'){addSession();return}
+  else if(act==='rulesReset'){cfg={...cfg,rules:{...RULE_DEF}};saveCfg();render();toast('已恢復勞基法預設')}
   else if(act==='addlaw'){const miss=LAW_LEAVES.filter(x=>!cfg.options.some(o=>o.id===x.id));if(!miss.length){toast('勞基法假別都已經加入了');return}cfg={...cfg,options:[...cfg.options,...miss.map(x=>({...x}))]};saveCfg();render();toast(`已加入 ${miss.length} 個假別`)}
   else if(act==='exportroster') exportCsv('roster');
   else if(act==='exporthours') exportCsv('hours');
@@ -1515,6 +1585,8 @@ document.addEventListener('click',e=>{
   else if(act==='adddept'){cfg={...cfg,depts:[...cfg.depts,{id:'d_'+uid8(),label:'新科別'}]};saveCfg();render()}
   const delopt=e.target.closest('[data-delopt]')?.dataset.delopt;
   if(delopt){cfg={...cfg,options:cfg.options.filter(o=>o.id!==delopt)};saveCfg();render();toast('已刪除。班表裡用到它的格子會顯示「?」')}
+  const delses=e.target.closest('[data-delses]')?.dataset.delses;
+  if(delses){delSession(delses);return}
   const deldept=e.target.closest('[data-deldept]')?.dataset.deldept;
   if(deldept){cfg={...cfg,depts:cfg.depts.filter(x=>x.id!==deldept)};saveCfg();render();toast('已刪除科別。用到它的班別請重新指定科別')}
   const memdel=e.target.closest('[data-memdel]')?.dataset.memdel;
@@ -1576,7 +1648,7 @@ view.addEventListener('change',e=>{
     } else {
       const f=t.dataset.ef;let v=t.value;
       if(f==='ratio') v=Math.min(1,Math.max(0.1,Number(v)||1));
-      else if(f==='leaveManual') v=v===''?null:Math.max(0,Number(v)||0);
+      else if(f==='leaveManual'||f==='baseHours') v=v===''?null:Math.max(0,Number(v)||0);
       else if(f!=='hire'&&!v.trim()) return;
       patch={[f]:v};
       if(f==='group') patch.depts=[];
@@ -1605,6 +1677,17 @@ view.addEventListener('change',e=>{
   else if(t.id==='bkimport'){importBackup(t.files&&t.files[0])}
   else if(t.id==='clinicName'){cfg={...cfg,clinic:{...(cfg.clinic||{}),name:t.value.trim()}};saveCfg();setHeader()}
   else if(t.id==='clinicLogo'){readLogo(t.files&&t.files[0])}
+  else if(t.dataset.rule){const k=t.dataset.rule;if(t.value==='')return;cfg={...cfg,rules:{...cfg.rules,[k]:Math.max(0,Number(t.value)||0)}};saveCfg();render()}
+  else if(t.dataset.rcheck){cfg={...cfg,rules:{...cfg.rules,[t.dataset.rcheck]:t.checked}};saveCfg();render()}
+  else if(t.id==='demandMode'){
+    const mode=t.value,dm={...cfg.demand},ad={...cfg.asstDemand};
+    if(mode==='weekday') for(let i=0;i<7;i++){const src=i>=5?'sat':'wk';if(!dm['d'+i])dm['d'+i]=JSON.parse(JSON.stringify(dm[src]||{}));if(!ad['d'+i])ad['d'+i]=[...(ad[src]||cfg.sessions.map(()=>0))]}
+    cfg={...cfg,demandMode:mode,demand:dm,asstDemand:ad};saveCfg();render();
+  }
+  else if(t.id==='gl_pt'||t.id==='gl_asst'){const v=t.value.trim();if(!v)return;cfg={...cfg,groupLabels:{...(cfg.groupLabels||{}),[t.id.slice(3)]:v}};saveCfg();render()}
+  else if(t.id==='reqApprove'){cfg={...cfg,requireApproval:t.value==='1'};saveCfg();render()}
+  else if(t.id==='swapPeer'){cfg={...cfg,swapNeedPeer:t.value==='1'};saveCfg();render()}
+  else if(t.id==='annTpl'){cfg={...cfg,announceTpl:t.value};saveCfg()}
   else if(t.id==='maxManual'){cfg={...cfg,maxManual:Math.max(0,Math.min(31,Number(t.value)||0))};saveCfg()}
 });
 view.addEventListener('submit',e=>{
@@ -1635,6 +1718,8 @@ function normalizeCfg(c){
   n.sessions=n.sessions||[];n.depts=n.depts||[];n.demand=n.demand||{wk:{},sat:{}};
   n.asstDemand=n.asstDemand||{wk:n.sessions.map(()=>1),sat:n.sessions.map(()=>1)};
   n.employees=(n.employees||[]).map(e=>({...e,group:e.group||(/助理/.test(e.role||'')?'asst':'pt')}));
+  n.rules={...RULE_DEF,...(n.rules||{})};n.groupLabels=n.groupLabels||{};
+  applyRules(n);
   return n;
 }
 async function init(){

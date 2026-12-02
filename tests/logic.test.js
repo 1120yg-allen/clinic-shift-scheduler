@@ -59,6 +59,28 @@ ok(codeAt('e4', d1) === before[1] && codeAt('e5', d1) === before[0], '代班後�
 // 輔助
 ok(f1(8) === '8.0' && f1(7.96) === '8.0', '時數顯示到小數點後一位');
 ok(mdLite('# 標題\\n- 一\\n- 二').includes('<li>二</li>'), '自訂規則的簡易 markdown');
+// 可調整的規則
+cfg = normalizeCfg({ ...cfg, rules: { ...RULE_DEF, maxRun: 4 } });
+ym = '2026-11'; autoMonth('pt');
+const longest = Math.max(...cfg.employees.filter(e => e.group === 'pt').map(e => { let r = 0, m = 0; monthDates('2026-11').forEach(d => { const o = optOf(codeAt(e.id, d)); r = o && o.kind === 'work' ? r + 1 : 0; m = Math.max(m, r); }); return m; }));
+ok(longest <= 4, '最多連續上班改成 4 天後，自動排班不超過 4 天（實際 ' + longest + '）');
+cfg = normalizeCfg({ ...cfg, rules: { ...RULE_DEF, weekH: 32 } });
+ok(analyze('2026-11', 'pt').msgs.some(m => /這週工時/.test(m)), '每週工時上限改成 32 小時會提醒');
+cfg = normalizeCfg({ ...cfg, rules: { ...RULE_DEF, weekH: 32, checkWeekH: false } });
+ok(!analyze('2026-11', 'pt').msgs.some(m => /這週工時/.test(m)), '關閉每週工時檢查後不再提醒');
+cfg = normalizeCfg({ ...cfg, rules: { ...RULE_DEF } });
+const nSes = cfg.sessions.length; addSession();
+ok(cfg.sessions.length === nSes + 1 && cfg.demand.wk.d_bone.length === nSes + 1, '新增診次會同步加長最低人數表');
+delSession(cfg.sessions[cfg.sessions.length - 1].id);
+ok(cfg.sessions.length === nSes && cfg.demand.wk.d_bone.length === nSes, '刪除診次會同步縮短最低人數表');
+cfg = normalizeCfg({ ...cfg, demandMode: 'weekday', demand: { ...cfg.demand, d0: { d_bone: [3, 3, 3] } } });
+ok(demandFor('2026-11-02').d_bone[0] === 3 && JSON.stringify(demandFor('2026-11-03')) === '{}', '依星期分開設定最低人數');
+cfg = normalizeCfg({ ...cfg, demandMode: 'simple' });
+const ea = cfg.employees.find(e => e.group === 'asst');
+cfg = normalizeCfg({ ...cfg, employees: cfg.employees.map(e => e.id === ea.id ? { ...e, baseHours: 60 } : e) });
+ok(summaryOf(cfg.employees.find(e => e.id === ea.id), '2026-11').base === 60, '每月應上班時數可以手動設定');
+cfg = normalizeCfg({ ...cfg, groupLabels: { pt: '治療師', asst: '小幫手' } });
+ok(GROUPS.pt === '治療師' && GROUPS.asst === '小幫手', '分頁名稱可以改');
 process.exit(failed ? 1 : 0);
 `;
 // eslint-disable-next-line no-eval
