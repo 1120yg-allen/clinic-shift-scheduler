@@ -913,6 +913,21 @@ function copyImage(id){
   navigator.clipboard.write([new ClipboardItem({'image/png':blobPromise})]).then(()=>toast('圖片已複製，到 LINE 的對話框貼上'),()=>toast('無法複製圖片，請改用下載'));
 }
 
+function contactPanel(group){
+  const emps=cfg.employees.filter(e=>e.group===group);
+  if(!emps.length) return '';
+  const profOf=e=>uidsOfEmp(e.id).map(u=>people[u]).find(p=>p&&p.phone)||null;
+  let missing=0;
+  const rows=emps.map(e=>{
+    const us=uidsOfEmp(e.id),p=profOf(e);
+    if(!us.length){missing++;return `<tr><td>${esc(e.name)}</td><td colspan="3"><span class="muted">還沒綁定帳號，沒有聯絡資料</span></td></tr>`}
+    if(!profileOk(p)){missing++;return `<tr><td>${esc(e.name)}</td><td colspan="3"><span class="err">已綁定，但還沒填完聯絡資料</span></td></tr>`}
+    return `<tr><td>${esc(e.name)}</td><td>${esc(p.phone)}</td><td>${esc(p.emName)}　${esc(p.emPhone)}</td><td>${esc(p.address)}</td></tr>`;
+  }).join('');
+  return `<details class="rsec"${missing?' open':''}><summary><span>${esc(GROUPS[group])}緊急聯絡資料${missing?` <span class="badge warn">${missing} 位還沒有資料</span>`:''}</span></summary><div class="rbody">
+    <p class="hint" style="margin:0">員工沒來上班、聯絡不上時使用，只有你看得到。員工綁定帳號後一定要填完手機、緊急聯絡人和住宿地址才能使用系統，沒填完的人會一直停在填寫畫面。</p>
+    <div class="scroll"><table class="rt"><thead><tr><th>人員</th><th>手機</th><th>緊急聯絡人</th><th>住宿地址</th></tr></thead><tbody>${rows}</tbody></table></div></div></details>`;
+}
 function noticeHTML(group){
   const emps=cfg.employees.filter(e=>e.group===group);
   const dl=!!downloadsCap;
@@ -1115,6 +1130,7 @@ function rosterHTML(group){
   <div class="panel scroll"><table class="grid"><thead><tr><th class="name"></th>${head}</tr></thead><tbody>${rows||`<tr><td colspan="${ds.length+1}" style="padding:20px">這組還沒有人員。請到「設定」新增。</td></tr>`}${cov}</tbody></table></div>
   <div class="legend">${legend}</div>
   ${issues}
+  ${isAdmin?contactPanel(group):''}
   ${isAdmin?noticeHTML(group):''}
   <div class="panel sec"><h2>${group==='pt'?'一例一休與排班規則':'助理排班規則'}</h2><p class="hint" style="margin:0">${rule} 員工畫的休假，自動排班時會優先排進去。</p></div>`;
 }
@@ -1128,16 +1144,16 @@ function meHTML(){
   const email=(me&&me.email)||p.email||'',verified=!!(me&&me.email);
   const first=!claimed||!profileOk(p);
   return `<div class="panel sec regform"><h2>${first?'第一次登入：請先填寫個人資料':'我的資料'}</h2>
-    <p class="hint" style="margin:0 0 12px">你是用電子郵件驗證碼登入的。這些資料只有管理者看得到，用於緊急聯絡與人事管理。${isApproved()?'':'送出後要等管理者確認，才能畫休。'}</p>
+    <p class="hint" style="margin:0 0 12px">你是用電子郵件驗證碼登入的。這些資料只有管理者看得到，用於緊急聯絡與人事管理。手機、緊急聯絡人和目前住宿地址都要填完才能使用系統；搬家或換手機請到「我的資料」更新。${isApproved()?'':'送出後要等管理者確認，才能畫休。'}</p>
     <form id="meForm" class="rf">
       ${claimed?`<div class="field">姓名<span class="ro">${esc(emp?emp.name:'')}</span></div>`:
         `<label class="field">我是誰<select id="meEmp" required>${free.length?free.map(e=>`<option value="${e.id}">${esc(e.name)}（${GROUPS[e.group]}）</option>`).join(''):'<option value="">沒有可認領的人員</option>'}</select></label>`}
       <div class="field">登入信箱${verified?`<span class="ro">${esc(email)} <span class="badge">已驗證</span></span>`:`<input id="meEmail" type="email" value="${esc(email)}" placeholder="name@example.com" required>`}</div>
-      <label class="field">個人手機<input id="mePhone" type="tel" inputmode="tel" value="${esc(p.phone||'')}" placeholder="0912345678" required></label>
+      <label class="field">個人手機（必填）<input id="mePhone" type="tel" inputmode="tel" value="${esc(p.phone||'')}" placeholder="0912345678" required></label>
       <label class="field">緊急聯絡人姓名<input id="meEmName" type="text" value="${esc(p.emName||'')}" required></label>
       <label class="field">緊急聯絡人電話<input id="meEmPhone" type="tel" inputmode="tel" value="${esc(p.emPhone||'')}" required></label>
       <label class="field">LINE ID（選填）<input id="meLine" type="text" value="${esc(p.lineId||'')}" placeholder="方便管理者聯絡"></label>
-      <label class="field" style="grid-column:1/-1">居住地址<input id="meAddr" type="text" value="${esc(p.address||'')}" placeholder="縣市、區、路街、號、樓" required></label>
+      <label class="field" style="grid-column:1/-1">目前住宿地址（必填，沒來上班又聯絡不上時使用）<input id="meAddr" type="text" value="${esc(p.address||'')}" placeholder="縣市、區、路街、號、樓" required></label>
       <div style="grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn primary" type="submit">${first?'送出':'儲存'}</button><span id="meErr" class="err" role="alert"></span></div>
     </form></div>`;
 }
@@ -1156,7 +1172,7 @@ function submitMe(){
   if(!validPhone(phone)) return err('個人手機請填 09 開頭的 10 碼，例如 0912345678');
   if(!emName) return err('請填緊急聯絡人姓名');
   if(!validTel(emPhone)) return err('緊急聯絡人電話格式不正確');
-  if(address.length<6) return err('請填完整的居住地址');
+  if(address.length<6) return err('請填完整的住宿地址（縣市、區、路街、號、樓）');
   const prof={phone:phone.replace(/[\s-]/g,''),emName,emPhone,address,email,emailVerified:verified,lineId:(document.getElementById('meLine')||{value:''}).value.trim(),updatedAt:new Date().toISOString()};
   people[uid]=prof;profileLoaded=true;
   writeDoc('data/users/'+uid+'/profile',prof);
