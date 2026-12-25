@@ -2,8 +2,8 @@
 const WD=['一','二','三','四','五','六','日'];
 const KINDS={work:'上班班別',fixed:'例假',rest:'休息日',holiday:'國定假日',leave:'其他假別'};
 // 行政院人事行政總處辦公日曆表：平日(週一至週五)的放假日（含補假）。2026 年無補行上班日。
-// 其他年度請在 config.js 的 holidays 補上，格式：{ 2027: ['0101', ...] }（月日，只填週一到週五的放假日）。
-const HOL=Object.assign({2026:['0101','0216','0217','0218','0219','0220','0227','0403','0406','0501','0619','0925','0928','1009','1026','1225']},(window.APP_CONFIG&&window.APP_CONFIG.holidays)||{});
+// 其他年度請在 config.js 的 holidays 補上，格式：{ 2028: ['0103', ...] }（月日，只填週一到週五的放假日）。
+const HOL=Object.assign({2026:['0101','0216','0217','0218','0219','0220','0227','0403','0406','0501','0619','0925','0928','1009','1026','1225'],2027:['0101','0204','0205','0208','0209','0210','0301','0405','0406','0430','0609','0915','0928','1011','1025','1224','1231']},(window.APP_CONFIG&&window.APP_CONFIG.holidays)||{});
 let REST_H=11, MAX_RUN=6, DAY_H=8, WEEK_H=40, MAX_DAY_H=12, ASST_MIN_OFF=2;
 // 排班規則：預設依勞基法，管理者可以在「設定 → 排班規則與檢查」調整或關閉
 const RULE_DEF={restH:11,maxRun:6,dayH:8,weekH:40,maxDayH:12,asstMinOff:2,checkGap:true,checkRun:true,checkWeekH:true,checkDayH:true,checkWeekRest:true,checkCoverage:true};
@@ -755,7 +755,6 @@ async function fontsReady(){
 function mkCanvas(w,h){const c=document.createElement('canvas');c.width=w*2;c.height=h*2;const x=c.getContext('2d');x.scale(2,2);x.textBaseline='middle';return [c,x]}
 const canvasBlob=c=>new Promise(r=>c.toBlob(r,'image/png'));
 function rrect(x,a,b,w,h,r){x.beginPath();x.moveTo(a+r,b);x.arcTo(a+w,b,a+w,b+h,r);x.arcTo(a+w,b+h,a,b+h,r);x.arcTo(a,b+h,a,b,r);x.arcTo(a,b,a+w,b,r);x.closePath()}
-const optLine=o=>o?(o.kind==='work'?`${o.label} ${optTimes(o)}`:o.label):'';
 
 let logoImg=null,logoSrc='';
 function loadLogo(){
