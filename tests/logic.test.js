@@ -34,6 +34,8 @@ const s1 = summaryOf(a1, '2026-11');
 ok(Math.abs(s1.work - s1.base) <= 4, '助理 11 月工時接近應上班時數（' + f1(s1.work) + ' / ' + f1(s1.base) + '）');
 // 基本工時 = 上班日 × 8
 ok(workdaysOf('2026-10') === 20 && workdaysOf('2026-11') === 21, '2026 年 10、11 月上班日 20、21 天');
+ok(workdaysOf('2027-01') === 20 && workdaysOf('2027-02') === 15 && workdaysOf('2027-12') === 21, '2027 年 1、2、12 月上班日 20、15、21 天');
+ok(Array.from({ length: 12 }, (_, i) => workdaysOf('2027-' + String(i + 1).padStart(2, '0'))).reduce((a, b) => a + b, 0) === 365 - 121, '2027 年全年放假 121 天，與人事行政總處公告一致');
 // 特休天數（週年制）
 const e1 = cfg.employees[0]; // 2016-03-01 到職
 ok(leavePeriod(e1.hire, '2026-10-31').days === 16, '滿 10 年特休 16 天');
